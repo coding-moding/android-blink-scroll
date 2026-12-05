@@ -45,7 +45,7 @@ const val SWIPE_THROTTLE_MS = 500
  * 0 == very likely closed eye, 1 == very likely open eye
  * Since we are detecting blinks (closed eyes), we pick a value closer to 0
  */
-const val EYE_OPEN_CONFIDENCE_THRESHOLD = 0.3f
+const val EYE_OPEN_CONFIDENCE_THRESHOLD = 0.25f
 
 val REQUIRED_PERMISSIONS
     get() = arrayOf(Manifest.permission.CAMERA)
@@ -74,6 +74,9 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
 
     private var timeOfLastSwipe = 0L
+    private var leftClosedFrames = 0
+    private var rightClosedFrames = 0
+    private val requiredClosedFrames = 2
 
     private fun timeNow() = System.currentTimeMillis()
 
@@ -100,13 +103,39 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
     private fun onFacesDetected(faces: Collection<Face>) {
         // if the last swipe happened too recently, don't do anything
         if ((timeNow() - timeOfLastSwipe) < SWIPE_THROTTLE_MS) return
-        val blinkDetected = faces.any { face ->
-            (face.leftEyeOpenProbability ?: 1f) < EYE_OPEN_CONFIDENCE_THRESHOLD ||
-                    (face.rightEyeOpenProbability ?: 1f) < EYE_OPEN_CONFIDENCE_THRESHOLD
+        val face = faces.firstOrNull() ?: return
+        val leftOpen = face.leftEyeOpenProbability ?: 1f
+        val rightOpen = face.rightEyeOpenProbability ?: 1f
+        println("BlinkDebug: leftOpen=$leftOpen rightOpen=$rightOpen leftFrames=$leftClosedFrames rightFrames=$rightClosedFrames")
+        val leftClosed = leftOpen < EYE_OPEN_CONFIDENCE_THRESHOLD
+        val rightClosed = rightOpen < EYE_OPEN_CONFIDENCE_THRESHOLD
+
+        // update frame counters
+        leftClosedFrames = if (leftClosed) leftClosedFrames + 1 else 0
+        rightClosedFrames = if (rightClosed) rightClosedFrames + 1 else 0
+
+        // require consecutive frames
+        val leftBlinked = leftClosedFrames >= requiredClosedFrames
+        val rightBlinked = rightClosedFrames >= requiredClosedFrames
+
+        // ignore simultaneous blink
+        if (leftBlinked && rightBlinked) {
+            leftClosedFrames = 0
+            rightClosedFrames = 0
+            return
         }
-        if (blinkDetected) {
+        if (leftBlinked) {
             timeOfLastSwipe = timeNow()
-            swipeGesture()
+            leftClosedFrames = 0
+            rightClosedFrames = 0
+            println("BlinkDebug: LEFT BLINK -> scroll down")
+            swipeGesture(scrollUp = false)
+        } else if (rightBlinked) {
+            timeOfLastSwipe = timeNow()
+            leftClosedFrames = 0
+            rightClosedFrames = 0
+            println("BlinkDebug: RIGHT BLINK -> scroll up")
+            swipeGesture(scrollUp = true)
         }
     }
 
@@ -160,21 +189,29 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun swipeGesture() {
+    private fun swipeGesture(scrollUp: Boolean) {
         val displayMetrics = resources.displayMetrics
 
-        // swipe from middle of screen, 3/4 of the way down
-        // up to middle of screen, 1/4 of the way from the top
         val middleX = (displayMetrics.widthPixels / 2).toFloat()
-        val bottom = (displayMetrics.heightPixels * 0.75).toFloat()
-        val top = (displayMetrics.heightPixels * 0.25).toFloat()
-        val path = Path().apply {
-            moveTo(middleX, bottom)
-            lineTo(middleX, top)
+        val pageThird = (displayMetrics.heightPixels / 3).toFloat()
+        val centerY = (displayMetrics.heightPixels / 2).toFloat()
+
+        val path = if (scrollUp) {
+            // finger swipe down -> content scrolls up
+            Path().apply {
+                moveTo(middleX, centerY - pageThird / 2)
+                lineTo(middleX, centerY + pageThird / 2)
+            }
+        } else {
+            // finger swipe up -> content scrolls down
+            Path().apply {
+                moveTo(middleX, centerY + pageThird / 2)
+                lineTo(middleX, centerY - pageThird / 2)
+            }
         }
 
         val gesture = GestureDescription.Builder()
-            .addStroke(StrokeDescription(path, 100, 100))
+            .addStroke(StrokeDescription(path, 0, 300))
             .build()
 
         dispatchGesture(gesture, object : GestureResultCallback() {
