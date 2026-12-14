@@ -6,6 +6,7 @@ import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.SharedPreferences
 import android.graphics.Path
 import android.os.Build
 import android.view.accessibility.AccessibilityEvent
@@ -76,9 +77,18 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
     private var timeOfLastSwipe = 0L
     private var leftClosedFrames = 0
     private var rightClosedFrames = 0
-    private val requiredClosedFrames = 5
+    private var requiredClosedFrames = 5
+    private var eyeOpenThreshold = 0.2f
+    private var scrollPercent = 33 // percent of page height
 
     private fun timeNow() = System.currentTimeMillis()
+
+    private fun loadPrefs() {
+        val prefs = getSharedPreferences("blink_scroll_prefs", Context.MODE_PRIVATE)
+        requiredClosedFrames = prefs.getInt("required_closed_frames", 5)
+        eyeOpenThreshold = prefs.getFloat("eye_open_threshold", 0.2f)
+        scrollPercent = prefs.getInt("scroll_percent", 33)
+    }
 
     private inner class FaceDetectAnalyzer : ImageAnalysis.Analyzer {
         @androidx.camera.core.ExperimentalGetImage
@@ -106,8 +116,8 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
         val face = faces.firstOrNull() ?: return
         val leftOpen = face.leftEyeOpenProbability ?: 1f
         val rightOpen = face.rightEyeOpenProbability ?: 1f
-        val leftClosed = leftOpen < EYE_OPEN_CONFIDENCE_THRESHOLD
-        val rightClosed = rightOpen < EYE_OPEN_CONFIDENCE_THRESHOLD
+        val leftClosed = leftOpen < eyeOpenThreshold
+        val rightClosed = rightOpen < eyeOpenThreshold
 
         // update frame counters
         leftClosedFrames = if (leftClosed) leftClosedFrames + 1 else 0
@@ -140,6 +150,7 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        loadPrefs()
         with(coroutineScope) {
             launch {
                 // lazily just wait for the user to grant permissions
@@ -190,20 +201,20 @@ class BlinkAccessibilityService : AccessibilityService(), LifecycleOwner {
         val displayMetrics = resources.displayMetrics
 
         val middleX = (displayMetrics.widthPixels / 2).toFloat()
-        val pageThird = (displayMetrics.heightPixels / 3).toFloat()
+        val scrollDistance = (displayMetrics.heightPixels * scrollPercent / 100).toFloat()
         val centerY = (displayMetrics.heightPixels / 2).toFloat()
 
         val path = if (scrollUp) {
             // finger swipe down -> content scrolls up
             Path().apply {
-                moveTo(middleX, centerY - pageThird / 2)
-                lineTo(middleX, centerY + pageThird / 2)
+                moveTo(middleX, centerY - scrollDistance / 2)
+                lineTo(middleX, centerY + scrollDistance / 2)
             }
         } else {
             // finger swipe up -> content scrolls down
             Path().apply {
-                moveTo(middleX, centerY + pageThird / 2)
-                lineTo(middleX, centerY - pageThird / 2)
+                moveTo(middleX, centerY + scrollDistance / 2)
+                lineTo(middleX, centerY - scrollDistance / 2)
             }
         }
 
